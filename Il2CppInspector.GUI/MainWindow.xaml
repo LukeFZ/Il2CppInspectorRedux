@@ -269,6 +269,9 @@
                                         <DataTrigger Binding="{Binding ElementName=rdoLayoutAssembly, Path=IsChecked}" Value="True">
                                             <Setter Property="Control.IsEnabled" Value="False"/>
                                         </DataTrigger>
+                                        <DataTrigger Binding="{Binding ElementName=rdoLayoutTree, Path=IsChecked}" Value="True">
+                                            <Setter Property="Control.IsEnabled" Value="False"/>
+                                        </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </CheckBox.Style>
