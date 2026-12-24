@@ -1,7 +1,13 @@
 ﻿# Ghidra-specific implementation
 from ghidra.app.cmd.function import ApplyFunctionSignatureCmd, FunctionRenameOption
 from ghidra.app.util.cparser.C import CParserUtils
-from ghidra.program.model.data import ArrayDataType, DataTypeConflictHandler
+from ghidra.program.model.data import (
+    ArrayDataType,
+    DataType,
+    DataTypeConflictHandler,
+    FunctionDefinitionDataType,
+    ParameterDefinitionImpl,
+)
 from ghidra.program.model.symbol import (
     SourceType,
     RefType,
@@ -20,6 +26,7 @@ from ghidra.util.classfinder import ClassSearcher
 from ghidra.util.exception import DuplicateNameException
 from ghidra.program.model.address import Address
 from java.lang import Long
+import re
 import sys
 
 try:
@@ -51,6 +58,11 @@ except ImportError:
     pass
 
 
+# These intentionally do not match function pointers, arrays or unnamed parameters
+FUNCTION_SIGNATURE = re.compile(r"^(.*[\s*])(\w+)\(([^()]*)\)$")
+FUNCTION_PARAMETER = re.compile(r"^(.*[\s*])(\w+)$")
+
+
 class GhidraDisassemblerInterface(BaseDisassemblerInterface):
     supports_fake_string_segment = False
 
@@ -59,6 +71,7 @@ class GhidraDisassemblerInterface(BaseDisassemblerInterface):
 
     _symbol_table: SymbolTable
     _cached_namespaces: dict[str, Namespace]
+    _cached_types: dict[str, DataType | None]
 
     def __init__(self):
         # Inspector always emits Itanium mangled symbols, but Ghidra does not
@@ -80,6 +93,7 @@ class GhidraDisassemblerInterface(BaseDisassemblerInterface):
         self._global_namespace = currentProgram.getGlobalNamespace()
         self._symbol_table = currentProgram.getSymbolTable()
         self._cached_namespaces = {}
+        self._cached_types = {}
 
     def _to_address(self, value: int) -> Address:
         return toAddr(Long(value))  # type: ignore
@@ -105,6 +119,57 @@ class GhidraDisassemblerInterface(BaseDisassemblerInterface):
             print(f"Error while demangling symbol '{symbol}': {e.getMessage()}")
 
         return None
+
+    def _parse_c_signature(self, signature: str) -> FunctionDefinitionDataType | None:
+        return CParserUtils.parseSignature(
+            DataTypeManagerService @ None,  # type: ignore
+            currentProgram,
+            signature,
+        )
+
+    def _parse_type(self, type: str) -> DataType | None:
+        if type not in self._cached_types:
+            parsed = self._parse_c_signature(f"{type} f()")
+            self._cached_types[type] = (
+                parsed.getReturnType() if parsed is not None else None
+            )
+
+        return self._cached_types[type]
+
+    def _parse_signature(self, signature: str) -> FunctionDefinitionDataType | None:
+        # Running the C parser on every signature is slow, but most signatures are made up
+        # of the same types. Because of this, we only parse each type once and build the
+        # signature ourselves, using the C parser for anything that is not a simple signature.
+
+        match = FUNCTION_SIGNATURE.match(signature)
+        if match is None:
+            return self._parse_c_signature(signature)
+
+        return_type = self._parse_type(match[1].strip())
+        if return_type is None:
+            return self._parse_c_signature(signature)
+
+        parameters = []
+        if match[3].strip() not in ("", "void"):
+            for parameter in match[3].split(","):
+                parameter_match = FUNCTION_PARAMETER.match(parameter.strip())
+                if parameter_match is None:
+                    return self._parse_c_signature(signature)
+
+                parameter_type = self._parse_type(parameter_match[1].strip())
+                if parameter_type is None:
+                    return self._parse_c_signature(signature)
+
+                parameters.append(
+                    ParameterDefinitionImpl(parameter_match[2], parameter_type, None)
+                )
+
+        function = FunctionDefinitionDataType(
+            match[2], currentProgram.getDataTypeManager()
+        )
+        function.setReturnType(return_type)
+        function.setArguments(parameters)
+        return function
 
     def get_script_directory(self) -> str:
         return getSourceFile().getParentFile().toString()  # type: ignore
@@ -167,11 +232,7 @@ class GhidraDisassemblerInterface(BaseDisassemblerInterface):
             print("Failed to set type: %s" % type)
 
     def set_function_type(self, address: int, type: str):
-        typeSig = CParserUtils.parseSignature(
-            DataTypeManagerService @ None,  # type: ignore
-            currentProgram,
-            type,
-        )
+        typeSig = self._parse_signature(type)
         ApplyFunctionSignatureCmd(
             self._to_address(address),
             typeSig,
