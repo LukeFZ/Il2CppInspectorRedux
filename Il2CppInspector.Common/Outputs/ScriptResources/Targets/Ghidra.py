@@ -192,7 +192,7 @@ class GhidraDisassemblerInterface(BaseDisassemblerInterface):
         addr = self._to_address(address)
 
         if not name.startswith("_ZN"):
-            createLabel(addr, name, True)
+            createLabel(addr, SymbolUtilities.replaceInvalidChars(name, True), True)
             return
 
         label = self._demangle_symbol(name)
